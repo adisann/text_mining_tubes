@@ -1,0 +1,42 @@
+# ===========================================================
+# Dependency aplikasi "Penguji Skripsi AI"
+# Versi dikunci (pinned) agar lingkungan reproducible.
+# ===========================================================
+
+# --- UI ---
+streamlit==1.39.0
+
+# --- LLM (provider dapat dipilih: Groq atau Google Gemini) ---
+groq==0.11.0
+# openai dipakai untuk mengakses Gemini via endpoint OpenAI-compatible.
+openai==1.54.4
+# httpx di-pin < 0.28 karena groq 0.11.0 masih memakai argumen `proxies`
+# yang sudah dihapus di httpx 0.28+ (mencegah error saat init client).
+httpx==0.27.2
+
+# --- Manajemen environment variable (.env) ---
+python-dotenv==1.0.1
+
+# --- Embedding / Sentence Transformers ---
+sentence-transformers==3.2.1
+torch==2.4.1
+
+# --- PDF parsing (PyMuPDF / fitz) ---
+PyMuPDF==1.24.11
+
+# --- Stemming & stopword Bahasa Indonesia ---
+PySastrawi==1.2.0
+
+# --- Vector store persisten (RAG) ---
+chromadb==0.5.5
+
+# --- Social Network Analysis (SNA) ---
+networkx==3.3
+pyvis==0.3.2
+
+# --- Similarity & utilitas machine learning ---
+scikit-learn==1.5.2
+numpy==1.26.4
+
+# --- Visualisasi hasil pengujian (grafik untuk slide/laporan) ---
+matplotlib==3.9.2

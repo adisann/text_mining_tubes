@@ -1,0 +1,57 @@
+# ===========================================================
+# .gitignore untuk project "Penguji Skripsi AI"
+# ===========================================================
+
+# --- Rahasia / environment (JANGAN PERNAH di-commit) ---
+.env
+.env.local
+*.key
+
+# --- Byte-compiled / cache Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyc
+
+# --- Virtual environment ---
+venv/
+env/
+.venv/
+ENV/
+
+# --- File hasil generate aplikasi ---
+sna_graph.html
+*.html
+# folder aset JS/CSS yang dibuat pyvis saat render graf
+lib/
+
+# --- Streamlit ---
+.streamlit/secrets.toml
+
+# --- Vector store ChromaDB (database lokal, dibuat ulang otomatis) ---
+chroma_db/
+
+# --- Output hasil analisis (regenerasi via analisis_pengujian.py) ---
+# Hapus baris ini bila ingin meng-commit grafik untuk laporan.
+hasil_analisis/
+
+# --- Cache model & data ---
+.cache/
+*.pt
+*.bin
+
+# --- IDE / editor ---
+.vscode/
+.idea/
+*.swp
+
+# --- OS ---
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Notebook checkpoint ---
+.ipynb_checkpoints/
+
+# --- Dokumen uji (opsional: jangan upload PDF skripsi asli) ---
+*.pdf
