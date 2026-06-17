@@ -22,8 +22,18 @@ from modules.penguji import PengujiSkripsi
 from modules.vector_store import ChromaVectorStore
 from modules.llm import get_client as get_llm_client, missing_key_message
 
-# Memuat environment variable (provider, API key) dari file .env.
+# Memuat environment variable (provider, API key) dari file .env (lokal).
 load_dotenv()
+
+# Di Streamlit Community Cloud tidak ada file .env; secret disuplai lewat
+# st.secrets. Jembatani ke environment variable agar kode berbasis os.getenv
+# (modules/llm.py) tetap berfungsi sama di lokal maupun cloud.
+try:
+    for _key in ("LLM_PROVIDER", "GEMINI_API_KEY", "GEMINI_MODEL", "GROQ_API_KEY"):
+        if _key in st.secrets and not os.getenv(_key):
+            os.environ[_key] = str(st.secrets[_key])
+except Exception:  # noqa: BLE001 - st.secrets bisa kosong saat lokal
+    pass
 
 
 # ---------------------------------------------------------------------------
