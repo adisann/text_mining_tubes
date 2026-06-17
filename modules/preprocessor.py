@@ -10,6 +10,7 @@ teks Bahasa Indonesia sebelum diproses lebih lanjut, mencakup:
 """
 
 import re
+import unicodedata
 
 import fitz  # PyMuPDF
 from Sastrawi.Stemmer.StemmerFactory import StemmerFactory
@@ -49,6 +50,10 @@ def extract_text_from_pdf(pdf_file) -> str:
     # Gabungkan seluruh halaman menjadi satu string.
     full_text = "\n".join(pages)
 
+    # Normalisasi Unicode di AWAL: ligatur & bentuk kompatibilitas dirapikan
+    # (mis. "ﬁ" -> "fi", "ﬀ" -> "ff", spasi non-breaking -> spasi biasa).
+    full_text = unicodedata.normalize("NFKC", full_text)
+
     # Rapikan whitespace berlebih (spasi, tab, newline beruntun) menjadi
     # satu spasi tunggal.
     full_text = re.sub(r"\s+", " ", full_text).strip()
@@ -76,7 +81,7 @@ def remove_references(text: str) -> str:
     # yang sesungguhnya ada di akhir. Memotong di kemunculan pertama (entri
     # Daftar Isi) akan keliru membuang hampir seluruh isi dokumen.
     for heading in ("daftar pustaka", "daftar referensi", "daftar rujukan",
-                    "references", "bibliography"):
+                    "daftar acuan", "references", "bibliography"):
         idx = lower_text.rfind(heading)
         # Hanya potong bila heading berada di paruh akhir dokumen (pengaman
         # tambahan agar entri Daftar Isi di awal tidak ikut terpotong).
