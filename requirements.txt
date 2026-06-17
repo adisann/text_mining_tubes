@@ -38,5 +38,13 @@ pyvis==0.3.2
 scikit-learn==1.5.2
 numpy==1.26.4
 
+# --- Deteksi bahasa untuk lapisan filter kalimat (buang kalimat Inggris) ---
+# Seed dikunci (DetectorFactory.seed = 0) di kode agar deteksi deterministik.
+langdetect==1.0.9
+
 # --- Visualisasi hasil pengujian (grafik untuk slide/laporan) ---
 matplotlib==3.9.2
+
+# --- Evaluasi ringkasan (ROUGE) untuk skrip analisis offline ---
+# Opsional saat runtime aplikasi; dipakai analisis_summarization.py --reference.
+rouge-score==0.1.2

@@ -20,7 +20,11 @@ from modules.sna_builder import SNABuilder
 from modules.retriever import DocumentRetriever
 from modules.penguji import PengujiSkripsi
 from modules.vector_store import ChromaVectorStore
+from modules import cluster_summarizer
 from modules.llm import get_client as get_llm_client, missing_key_message
+
+# set_page_config WAJIB menjadi perintah Streamlit PERTAMA — taruh paling atas.
+st.set_page_config(page_title="Penguji Skripsi AI", page_icon="🎓", layout="wide")
 
 # Memuat environment variable (provider, API key) dari file .env (lokal).
 load_dotenv()
@@ -28,12 +32,23 @@ load_dotenv()
 # Di Streamlit Community Cloud tidak ada file .env; secret disuplai lewat
 # st.secrets. Jembatani ke environment variable agar kode berbasis os.getenv
 # (modules/llm.py) tetap berfungsi sama di lokal maupun cloud.
-try:
-    for _key in ("LLM_PROVIDER", "GEMINI_API_KEY", "GEMINI_MODEL", "GROQ_API_KEY"):
-        if _key in st.secrets and not os.getenv(_key):
-            os.environ[_key] = str(st.secrets[_key])
-except Exception:  # noqa: BLE001 - st.secrets bisa kosong saat lokal
-    pass
+# Hanya diakses bila file secrets.toml benar-benar ada, agar di lokal (yang
+# memakai .env) tidak memunculkan pesan "No secrets found".
+from pathlib import Path  # noqa: E402
+
+_secrets_exist = any(
+    p.exists() for p in (
+        Path.home() / ".streamlit" / "secrets.toml",
+        Path(".streamlit") / "secrets.toml",
+    )
+)
+if _secrets_exist:
+    try:
+        for _key in ("LLM_PROVIDER", "GEMINI_API_KEY", "GEMINI_MODEL", "GROQ_API_KEY"):
+            if _key in st.secrets and not os.getenv(_key):
+                os.environ[_key] = str(st.secrets[_key])
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -67,7 +82,8 @@ def init_session_state() -> None:
 
     # Objek berat (model, builder, dsb.) juga disimpan agar tidak dibuat ulang.
     for key in ("embedder", "sna_builder", "retriever", "penguji",
-                "sna_html", "centrality_stats", "vector_store", "doc_context"):
+                "sna_html", "centrality_stats", "vector_store", "doc_context",
+                "raw_text", "summary_result"):
         if key not in st.session_state:
             st.session_state[key] = None
 
@@ -79,6 +95,22 @@ def init_session_state() -> None:
 def load_embedder() -> ChunkEmbedder:
     """Memuat model embedding satu kali dan menyimpannya di cache."""
     return ChunkEmbedder()
+
+
+@st.cache_data(show_spinner=False)
+def embed_sentences_cached(doc_text: str):
+    """Memecah → MENYARING → meng-embed kalimat dokumen (di-cache per dokumen).
+
+    Cache di-key oleh ISI dokumen (`doc_text`) sehingga dokumen yang sama tidak
+    pernah diproses ulang dan hasilnya deterministik. Pipeline mengikuti
+    `cluster_summarizer.prepare_corpus`: kalimat dibersihkan dari noise
+    (front matter, Daftar Isi/Gambar/Tabel, heading, kalimat Inggris) lalu
+    di-embed MENTAH (tanpa stopword removal) dan di-dedup near-duplicate.
+
+    Mengembalikan tuple (sentences, embeddings).
+    """
+    embedder = load_embedder()
+    return cluster_summarizer.prepare_corpus(doc_text, embedder)
 
 
 def get_groq_client():
@@ -112,6 +144,9 @@ def process_document(pdf_file, min_assoc: float) -> None:
 
     # 1b) Buang daftar pustaka agar tidak mencemari korpus & keyword SNA.
     raw_text = preprocessor.remove_references(raw_text)
+
+    # Simpan teks (untuk fitur ringkasan berbasis klusterisasi).
+    st.session_state.raw_text = raw_text
 
     # 2) Pembersihan teks (untuk keperluan ekstraksi keyword/SNA).
     cleaned_text = preprocessor.clean_text(raw_text)
@@ -239,10 +274,14 @@ def render_main() -> None:
         st.error(missing_key_message())
         return
 
-    # Pemilihan mode aplikasi: sidang (AI bertanya) atau QA (user bertanya).
+    # Pemilihan mode aplikasi.
     mode = st.radio(
         "Pilih mode:",
-        ["🎓 Mode Sidang (AI menguji Anda)", "💬 Mode Tanya-Jawab (Anda bertanya)"],
+        [
+            "🎓 Mode Sidang (AI menguji Anda)",
+            "💬 Mode Tanya-Jawab (Anda bertanya)",
+            "📝 Ringkasan Dokumen (klusterisasi)",
+        ],
         horizontal=True,
     )
     st.divider()
@@ -250,6 +289,11 @@ def render_main() -> None:
     # Mode Tanya-Jawab = Question Answering klasik.
     if mode.startswith("💬"):
         render_qa(client)
+        return
+
+    # Mode Ringkasan = text summarization berbasis klusterisasi (Topik 7).
+    if mode.startswith("📝"):
+        render_summary(client)
         return
 
     # ---- Mode Sidang ----
@@ -353,6 +397,194 @@ def render_qa(client) -> None:
                 )
 
     st.session_state.qa_messages.append({"role": "assistant", "content": answer})
+
+
+def render_summary(client) -> None:
+    """Mode ringkasan dokumen berbasis klusterisasi kalimat (Topik 7).
+
+    Kalimat dokumen di-embed lalu dikelompokkan dengan K-Means; kalimat paling
+    representatif (terdekat ke centroid) tiap klaster diambil sebagai ringkasan
+    sehingga mencakup seluruh sub-topik, bukan hanya bagian awal. Tersedia dua
+    mode pemilihan k: Manual (slider) dan Otomatis (k* via silhouette).
+    """
+    st.subheader("📝 Ringkasan Dokumen (berbasis Klusterisasi)")
+    st.caption(
+        "Setiap kalimat di-embed dengan SBERT lalu dikelompokkan (K-Means). "
+        "Kalimat paling representatif tiap klaster dirangkai menjadi ringkasan "
+        "ekstraktif yang mencakup seluruh tema dokumen."
+    )
+
+    # Embed kalimat (di-cache per isi dokumen → deterministik & tidak re-compute).
+    with st.spinner("Memecah & meng-embed kalimat dokumen..."):
+        sentences, embeddings = embed_sentences_cached(st.session_state.raw_text or "")
+
+    n_sentences = len(sentences)
+
+    # Edge case: dokumen terlalu pendek untuk diklusterkan.
+    if n_sentences < 4:
+        st.warning(
+            "Dokumen terlalu pendek untuk diringkas dengan klusterisasi "
+            f"(hanya {n_sentences} kalimat terdeteksi). Diperlukan minimal 4 "
+            "kalimat. Coba unggah dokumen yang lebih panjang."
+        )
+        return
+
+    # Batas k mengikuti spesifikasi: 2 .. min(15, n//2).
+    k_max = min(15, n_sentences // 2)
+    if k_max < 2:
+        st.warning(
+            f"Dokumen hanya memiliki {n_sentences} kalimat — terlalu sedikit "
+            "untuk membentuk minimal 2 klaster. Unggah dokumen lebih panjang."
+        )
+        return
+
+    st.caption(
+        f"Setelah pembersihan, **{n_sentences} kalimat** isi dipakai untuk "
+        "klusterisasi (front matter, Daftar Isi/Gambar/Tabel, heading, dan "
+        "kalimat berbahasa Inggris telah dibuang)."
+    )
+
+    # Panjang ringkasan = kontrol pengguna, TERPISAH dari k* silhouette.
+    summary_len = st.slider(
+        "Panjang ringkasan (jumlah kalimat)", 2, k_max, min(7, k_max), 1,
+        help="Jumlah kalimat pada ringkasan akhir (= jumlah klaster yang "
+             "dipakai untuk menyusun ringkasan).",
+    )
+
+    # Mode penentuan k: Manual (tanpa sweep) atau Otomatis (analisis silhouette).
+    mode = st.radio(
+        "Mode penentuan k:",
+        ["Manual", "Otomatis (analisis silhouette)"],
+        horizontal=True,
+        help="Otomatis hanya MENGANALISIS struktur cluster (k* = silhouette "
+             "tertinggi); panjang ringkasan tetap mengikuti slider di atas.",
+    )
+
+    if mode.startswith("Otomatis"):
+        st.caption(
+            "Analisis menyapu k dari 2 hingga "
+            f"{k_max} lalu memilih k\\* dengan **silhouette score** tertinggi. "
+            "Ini DIAGNOSTIK kualitas cluster, bukan paksaan panjang ringkasan."
+        )
+        if st.button("🔎 Jalankan analisis silhouette", use_container_width=True):
+            with st.spinner("Menyapu k & menghitung silhouette tiap k..."):
+                st.session_state.summary_sweep = cluster_summarizer.find_optimal_k(
+                    embeddings, sentences, k_min=2, k_max=k_max
+                )
+                st.session_state.summary_sweep_n = n_sentences
+
+        sweep_result = st.session_state.get("summary_sweep")
+        if sweep_result and st.session_state.get("summary_sweep_n") == n_sentences:
+            best_k = sweep_result["best_k"]
+            st.success(
+                f"Struktur cluster paling tegas pada **k\\* = {best_k}** "
+                "(untuk analisis). Atur slider panjang ringkasan sesuai kebutuhan."
+            )
+            _render_silhouette_chart(sweep_result["sweep"], best_k)
+
+    # Susun ringkasan memakai PANJANG pilihan pengguna (deterministik).
+    with st.spinner("Mengelompokkan kalimat (K-Means) & menyusun ringkasan..."):
+        result = cluster_summarizer.summarize(sentences, embeddings, summary_len)
+    st.session_state.summary_result = result
+
+    # Kartu metrik (silhouette, compression, redundancy) pada kalimat terfilter.
+    _render_metric_cards(result["metrics"])
+
+    # Ringkasan ekstraktif (kalimat representatif tiap klaster).
+    st.markdown(
+        f"#### Ringkasan ekstraktif "
+        f"({len(result['summary'])} kalimat dari {result['n_sentences']} kalimat isi)"
+    )
+    for i, sentence in enumerate(result["summary"], 1):
+        st.markdown(f"{i}. {sentence}")
+
+    # Opsional: perhalus menjadi paragraf via LLM (abstraktif).
+    if st.button("✨ Perhalus jadi paragraf (AI)"):
+        with st.spinner("Merangkai menjadi paragraf..."):
+            try:
+                paragraph = cluster_summarizer.refine_with_llm(client, result["summary"])
+            except Exception as error:  # noqa: BLE001
+                st.error(llm_busy_message(error))
+                return
+        st.markdown("#### Ringkasan abstraktif (AI)")
+        st.write(paragraph)
+
+    # Transparansi: tampilkan isi tiap klaster + tandai kalimat terpilih.
+    selected = set(result["selected_indices"])
+    with st.expander("🔍 Lihat isi tiap klaster (kalimat terpilih ditandai ⭐)"):
+        # Petakan indeks global → posisi dalam tiap klaster untuk penandaan.
+        labels = result["labels"]
+        for cluster_id in sorted(result["clusters"].keys()):
+            members = [i for i, lbl in enumerate(labels) if int(lbl) == cluster_id]
+            st.markdown(f"**Klaster {cluster_id + 1}** — {len(members)} kalimat")
+            for idx in members[:6]:
+                mark = "⭐ " if idx in selected else "• "
+                st.caption(f"{mark}{sentences[idx][:170]}")
+
+
+def _render_metric_cards(metrics: dict) -> None:
+    """Menampilkan tiga kartu metrik kualitas ringkasan secara ringkas."""
+    col_sil, col_comp, col_red = st.columns(3)
+    sil = metrics.get("silhouette")
+    col_sil.metric(
+        "Silhouette", f"{sil:.3f}" if sil is not None else "—",
+        help="Kualitas pemisahan klaster (-1..1). Makin tinggi makin baik.",
+    )
+    col_comp.metric(
+        "Compression ratio", f"{metrics['compression_ratio']:.1%}",
+        help="Jumlah kata ringkasan ÷ kata dokumen. Makin kecil makin ringkas.",
+    )
+    col_red.metric(
+        "Redundancy", f"{metrics['redundancy']:.3f}",
+        help="Rata-rata kemiripan antar kalimat terpilih. Makin RENDAH makin baik "
+             "(bukti klusterisasi menekan pengulangan).",
+    )
+
+
+def _render_silhouette_chart(sweep: list[dict], best_k: int) -> None:
+    """Membuat line chart silhouette vs k dengan k* di-highlight.
+
+    Sumbu sekunder menampilkan compression ratio & redundancy agar trade-off
+    antar metrik terlihat transparan (untuk pembuktian saat ujian lisan).
+    """
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    ks = [row["k"] for row in sweep]
+    sils = [row["silhouette"] if row["silhouette"] is not None else float("nan")
+            for row in sweep]
+    comps = [row["compression"] for row in sweep]
+    reds = [row["redundancy"] for row in sweep]
+
+    fig, ax1 = plt.subplots(figsize=(7, 4))
+    ax1.plot(ks, sils, "o-", color="tab:blue", label="Silhouette")
+    ax1.set_xlabel("Jumlah klaster (k)")
+    ax1.set_ylabel("Silhouette score", color="tab:blue")
+    ax1.tick_params(axis="y", labelcolor="tab:blue")
+    ax1.set_xticks(ks)
+
+    ax2 = ax1.twinx()
+    ax2.plot(ks, comps, "s--", color="tab:green", label="Compression ratio", alpha=0.8)
+    ax2.plot(ks, reds, "^--", color="tab:red", label="Redundancy", alpha=0.8)
+    ax2.set_ylabel("Compression / Redundancy", color="tab:gray")
+
+    # Highlight k* terpilih.
+    ax1.axvline(best_k, color="tab:orange", linestyle="--", linewidth=1.6, alpha=0.9)
+    ax1.annotate(
+        f"k* = {best_k}", xy=(best_k, max(s for s in sils if s == s)),
+        color="tab:orange", fontweight="bold", ha="center", va="bottom",
+    )
+
+    # Gabungkan legenda kedua sumbu.
+    lines1, labels1 = ax1.get_legend_handles_labels()
+    lines2, labels2 = ax2.get_legend_handles_labels()
+    ax1.legend(lines1 + lines2, labels1 + labels2, loc="best", fontsize=8, frameon=False)
+
+    ax1.set_title("Silhouette vs k (k* = silhouette tertinggi)")
+    fig.tight_layout()
+    st.pyplot(fig)
+    plt.close(fig)
 
 
 def start_sidang(client) -> bool:
@@ -517,9 +749,6 @@ def reset_sidang() -> None:
 # ---------------------------------------------------------------------------
 def main() -> None:
     """Fungsi utama aplikasi Streamlit."""
-    st.set_page_config(
-        page_title="Penguji Skripsi AI", page_icon="🎓", layout="wide"
-    )
     init_session_state()
     render_sidebar()
     render_main()
