@@ -192,9 +192,10 @@ def gambar4_hitk_mrr():
 # ---------------------------------------------------------------------------
 def gambar5_threshold():
     """Dual-axis: jumlah edge (bar) & komponen terpisah (line) vs min_assoc."""
+    # Angka diselaraskan dengan hasil_analisis/eksperimen1_asosiasi_sna.csv.
     assoc = [0.05, 0.10, 0.15, 0.20, 0.30]
     edges = [357, 136, 52, 20, 9]
-    comps = [1, 2, 5, 10, 18]
+    comps = [2, 3, 10, 24, 32]
     xs = [str(a).replace(".", ",") for a in assoc]
 
     fig, ax1 = plt.subplots(figsize=(7.5, 4.6))

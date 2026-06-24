@@ -44,6 +44,8 @@ try:
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    from plot_style import apply_style, clean_axes, label_bars, PALETTE
+    apply_style()
     HAS_PLT = True
 except ImportError:
     HAS_PLT = False
@@ -292,17 +294,24 @@ def main() -> None:
     # --- Grafik perbandingan ---
     if HAS_PLT:
         labels = ["Hit@1", "Hit@3", "Hit@5", "MRR"]
+        tanpa = [result["retrieval"]["Tanpa SNA"][k] for k in labels]
+        dengan = [result["retrieval"]["Dengan SNA"][k] for k in labels]
         x = np.arange(len(labels))
-        w = 0.35
-        plt.figure(figsize=(7, 4))
-        plt.bar(x - w / 2, [result["retrieval"]["Tanpa SNA"][k] for k in labels], w, label="Tanpa SNA")
-        plt.bar(x + w / 2, [result["retrieval"]["Dengan SNA"][k] for k in labels], w, label="Dengan SNA")
-        plt.xticks(x, labels)
-        plt.ylabel("Skor")
-        plt.title(f"Akurasi Retrieval QA (n={result['n']})")
-        plt.legend()
-        plt.tight_layout()
-        plt.savefig(os.path.join(OUTPUT_DIR, "evaluasi_qa.png"), dpi=120)
+        w = 0.36
+        fig, ax = plt.subplots(figsize=(7.4, 4.4))
+        b1 = ax.bar(x - w / 2, tanpa, w, label="Tanpa SNA", color=PALETTE["baseline"])
+        b2 = ax.bar(x + w / 2, dengan, w, label="Dengan SNA", color=PALETTE["primary"])
+        ax.set_xticks(x)
+        ax.set_xticklabels(labels)
+        ax.set_ylabel("Skor")
+        ax.set_ylim(0, 1.12)  # skor 0..1, sumbu mulai 0 (jujur)
+        ax.set_title(f"Akurasi Retrieval QA (n={result['n']})")
+        label_bars(ax, b1, fmt="{:.2f}")
+        label_bars(ax, b2, fmt="{:.2f}")
+        ax.legend(loc="lower right")
+        clean_axes(ax)
+        fig.tight_layout()
+        plt.savefig(os.path.join(OUTPUT_DIR, "evaluasi_qa.png"))
         plt.close()
         print(f"[grafik]    {os.path.join(OUTPUT_DIR, 'evaluasi_qa.png')}")
 

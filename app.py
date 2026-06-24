@@ -113,6 +113,25 @@ def embed_sentences_cached(doc_text: str):
     return cluster_summarizer.prepare_corpus(doc_text, embedder)
 
 
+@st.cache_data(show_spinner=False)
+def tsne_coords_cached(doc_text: str):
+    """Proyeksi t-SNE 2D dari embedding kalimat (di-cache per dokumen).
+
+    Koordinat t-SNE hanya bergantung pada embedding dokumen (BUKAN pada k),
+    jadi cukup dihitung sekali lalu di-reuse untuk semua nilai k — pewarnaan
+    per-klaster cukup diganti tanpa hitung ulang t-SNE. Deterministik (seed=42).
+    Mengembalikan array (n_kalimat, 2) atau None bila kalimat terlalu sedikit.
+    """
+    sentences, embeddings = embed_sentences_cached(doc_text)
+    if embeddings is None or len(embeddings) < 5:
+        return None
+    from sklearn.manifold import TSNE
+    perplexity = float(min(30, max(5, (len(embeddings) - 1) // 3)))
+    coords = TSNE(n_components=2, random_state=42, init="pca",
+                  perplexity=perplexity, learning_rate="auto").fit_transform(embeddings)
+    return coords
+
+
 def get_groq_client():
     """Membuat client LLM sesuai provider aktif (Groq/Gemini); None bila key kosong."""
     return get_llm_client()
@@ -444,51 +463,70 @@ def render_summary(client) -> None:
         "kalimat berbahasa Inggris telah dibuang)."
     )
 
-    # Panjang ringkasan = kontrol pengguna, TERPISAH dari k* silhouette.
-    summary_len = st.slider(
-        "Panjang ringkasan (jumlah kalimat)", 2, k_max, min(7, k_max), 1,
-        help="Jumlah kalimat pada ringkasan akhir (= jumlah klaster yang "
-             "dipakai untuk menyusun ringkasan).",
-    )
+    # Panjang ringkasan disimpan di session_state agar mode Otomatis dapat
+    # MENERAPKAN k* secara otomatis (tanpa perlu menggeser slider lagi).
+    if "summary_len" not in st.session_state:
+        st.session_state.summary_len = min(7, k_max)
+    # Jaga nilai tetap valid bila dokumen berganti (k_max berubah).
+    st.session_state.summary_len = max(2, min(st.session_state.summary_len, k_max))
 
-    # Mode penentuan k: Manual (tanpa sweep) atau Otomatis (analisis silhouette).
+    # Mode penentuan k: Manual (atur sendiri) atau Otomatis (terapkan k*).
     mode = st.radio(
-        "Mode penentuan k:",
-        ["Manual", "Otomatis (analisis silhouette)"],
+        "Mode penentuan jumlah klaster (k):",
+        ["Manual", "Otomatis (terapkan k optimal)"],
         horizontal=True,
-        help="Otomatis hanya MENGANALISIS struktur cluster (k* = silhouette "
-             "tertinggi); panjang ringkasan tetap mengikuti slider di atas.",
+        help="Otomatis menghitung k* (silhouette tertinggi) lalu LANGSUNG "
+             "menerapkannya sebagai panjang ringkasan. Tetap bisa diubah manual.",
     )
 
     if mode.startswith("Otomatis"):
         st.caption(
-            "Analisis menyapu k dari 2 hingga "
-            f"{k_max} lalu memilih k\\* dengan **silhouette score** tertinggi. "
-            "Ini DIAGNOSTIK kualitas cluster, bukan paksaan panjang ringkasan."
+            f"Menyapu k dari 2 hingga {k_max}, memilih k\\* dengan **silhouette "
+            "score** tertinggi, lalu menerapkannya otomatis ke panjang ringkasan."
         )
-        if st.button("🔎 Jalankan analisis silhouette", use_container_width=True):
+        if st.button("🔎 Cari & terapkan k optimal", use_container_width=True):
             with st.spinner("Menyapu k & menghitung silhouette tiap k..."):
-                st.session_state.summary_sweep = cluster_summarizer.find_optimal_k(
+                sweep_result = cluster_summarizer.find_optimal_k(
                     embeddings, sentences, k_min=2, k_max=k_max
                 )
-                st.session_state.summary_sweep_n = n_sentences
+            st.session_state.summary_sweep = sweep_result
+            st.session_state.summary_sweep_n = n_sentences
+            # Terapkan k* otomatis ke panjang ringkasan (hindari kerja ganda).
+            st.session_state.summary_len = sweep_result["best_k"]
+            st.rerun()
 
+    # Slider panjang ringkasan; memakai key agar mode Otomatis bisa menyetelnya.
+    summary_len = st.slider(
+        "Panjang ringkasan (jumlah kalimat)", min_value=2, max_value=k_max, step=1,
+        key="summary_len",
+        help="Jumlah kalimat pada ringkasan akhir (= jumlah klaster K-Means).",
+    )
+
+    # Kurva silhouette vs k (diagnostik) bila analisis Otomatis sudah dijalankan.
+    if mode.startswith("Otomatis"):
         sweep_result = st.session_state.get("summary_sweep")
         if sweep_result and st.session_state.get("summary_sweep_n") == n_sentences:
             best_k = sweep_result["best_k"]
             st.success(
-                f"Struktur cluster paling tegas pada **k\\* = {best_k}** "
-                "(untuk analisis). Atur slider panjang ringkasan sesuai kebutuhan."
+                f"k\\* = **{best_k}** (silhouette tertinggi) sudah diterapkan sebagai "
+                "panjang ringkasan. Geser slider bila ingin ringkasan lebih "
+                "pendek/panjang."
             )
             _render_silhouette_chart(sweep_result["sweep"], best_k)
 
-    # Susun ringkasan memakai PANJANG pilihan pengguna (deterministik).
+    # Susun ringkasan memakai panjang terpilih (deterministik).
     with st.spinner("Mengelompokkan kalimat (K-Means) & menyusun ringkasan..."):
         result = cluster_summarizer.summarize(sentences, embeddings, summary_len)
     st.session_state.summary_result = result
 
     # Kartu metrik (silhouette, compression, redundancy) pada kalimat terfilter.
     _render_metric_cards(result["metrics"])
+
+    # Visualisasi K-Means: proyeksi t-SNE kalimat + pusat klaster + kalimat wakil.
+    with st.spinner("Memproyeksikan klaster (t-SNE)..."):
+        coords = tsne_coords_cached(st.session_state.raw_text or "")
+    if coords is not None:
+        _render_cluster_scatter(coords, result)
 
     # Ringkasan ekstraktif (kalimat representatif tiap klaster).
     st.markdown(
@@ -538,6 +576,55 @@ def _render_metric_cards(metrics: dict) -> None:
         "Redundancy", f"{metrics['redundancy']:.3f}",
         help="Rata-rata kemiripan antar kalimat terpilih. Makin RENDAH makin baik "
              "(bukti klusterisasi menekan pengulangan).",
+    )
+
+
+def _render_cluster_scatter(coords, result: dict) -> None:
+    """Menampilkan visualisasi K-Means: proyeksi t-SNE + pusat klaster + wakil.
+
+    Tiap titik = satu kalimat (diwarnai per klaster). 'X' = pusat klaster di
+    ruang t-SNE; bintang = kalimat wakil (yang masuk ringkasan). Silhouette
+    score ditampilkan di judul agar kualitas klaster langsung terlihat.
+    """
+    import numpy as np
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    labels = np.asarray(result["labels"])
+    k = result["k"]
+    selected = result["selected_indices"]
+    sil = result["metrics"].get("silhouette")
+
+    cmap = plt.get_cmap("tab20" if k > 10 else "tab10")
+    fig, ax = plt.subplots(figsize=(7, 5))
+    for c in range(k):
+        pts = coords[labels == c]
+        if len(pts):
+            ax.scatter(pts[:, 0], pts[:, 1], s=22, alpha=0.6, color=cmap(c % cmap.N))
+    centers = np.vstack([coords[labels == c].mean(axis=0)
+                         for c in range(k) if (labels == c).any()])
+    ax.scatter(centers[:, 0], centers[:, 1], marker="X", s=130, c="black",
+               edgecolors="white", linewidths=1.1, zorder=5, label="Pusat klaster")
+    rep = coords[selected]
+    ax.scatter(rep[:, 0], rep[:, 1], marker="*", s=240, c="gold", edgecolors="black",
+               linewidths=0.8, zorder=6, label="Kalimat wakil (ringkasan)")
+
+    title = f"Visualisasi K-Means (proyeksi t-SNE) — k = {k}"
+    if sil is not None:
+        title += f"  ·  silhouette = {sil:.3f}"
+    ax.set_title(title, fontsize=11)
+    ax.set_xlabel("Dimensi t-SNE 1")
+    ax.set_ylabel("Dimensi t-SNE 2")
+    ax.legend(loc="best", fontsize=8, frameon=False)
+    ax.spines[["top", "right"]].set_visible(False)
+    fig.tight_layout()
+    st.pyplot(fig)
+    plt.close(fig)
+    st.caption(
+        "Tiap warna = satu klaster (sub-topik). Bintang = kalimat wakil yang "
+        "masuk ringkasan; tersebarnya bintang menandakan ringkasan mencakup "
+        "beragam sub-topik."
     )
 
 
