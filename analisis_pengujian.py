@@ -33,6 +33,8 @@ try:
     import matplotlib
     matplotlib.use("Agg")  # backend non-interaktif (tanpa jendela)
     import matplotlib.pyplot as plt
+    from plot_style import apply_style, clean_axes, label_bars, PALETTE
+    apply_style()
     HAS_PLT = True
 except ImportError:
     HAS_PLT = False
@@ -158,14 +160,28 @@ def exp_threshold(embedder: ChunkEmbedder, text: str) -> list[dict]:
 
     if HAS_PLT:
         xs = [r["min_assoc"] for r in rows]
-        fig, ax1 = plt.subplots(figsize=(7, 4))
-        ax1.plot(xs, [r["jumlah_edge"] for r in rows], "o-", color="tab:blue", label="Jumlah edge")
+        edges = [r["jumlah_edge"] for r in rows]
+        comps = [r["komponen_terpisah"] for r in rows]
+        fig, ax1 = plt.subplots(figsize=(7.2, 4.4))
+        # Edge sebagai BAR (mulai 0) — perubahan besar 357→9 tampil jujur.
+        bars = ax1.bar([str(x).replace(".", ",") for x in xs], edges,
+                       width=0.6, color=PALETTE["edge"], alpha=0.85)
         ax1.set_xlabel("Ambang asosiasi (Jaccard)")
-        ax1.set_ylabel("Jumlah edge", color="tab:blue")
+        ax1.set_ylabel("Jumlah edge", color=PALETTE["edge"])
+        ax1.tick_params(axis="y", labelcolor=PALETTE["edge"])
+        for bar in bars:
+            ax1.text(bar.get_x() + bar.get_width() / 2, bar.get_height(),
+                     f"{int(bar.get_height())}", ha="center", va="bottom", fontsize=9,
+                     color=PALETTE["edge"])
+        # Komponen terpisah sebagai garis (skala berbeda → twin-axis berlabel).
         ax2 = ax1.twinx()
-        ax2.plot(xs, [r["komponen_terpisah"] for r in rows], "s--", color="tab:red", label="Komponen terpisah")
-        ax2.set_ylabel("Komponen terpisah", color="tab:red")
-        plt.title("Efek Ambang Asosiasi terhadap Struktur Graf SNA")
+        ax2.plot(range(len(xs)), comps, "o--", color=PALETTE["warn"],
+                 linewidth=1.8, label="Komponen terpisah")
+        ax2.set_ylabel("Komponen terpisah", color=PALETTE["warn"])
+        ax2.tick_params(axis="y", labelcolor=PALETTE["warn"])
+        ax1.set_title("Efek Ambang Asosiasi terhadap Struktur Graf SNA")
+        ax1.spines[["top"]].set_visible(False)
+        ax2.spines[["top"]].set_visible(False)
         fig.tight_layout()
         _savefig("eksperimen1_asosiasi_sna.png")
 
@@ -195,12 +211,21 @@ def exp_topk(embedder: ChunkEmbedder, chunks: list[dict]) -> list[dict]:
     save_csv("eksperimen2_topk.csv", rows)
 
     if HAS_PLT:
-        plt.figure(figsize=(7, 4))
-        plt.plot([r["top_k"] for r in rows], [r["rata2_relevansi"] for r in rows], "o-")
-        plt.xlabel("Top-K")
-        plt.ylabel("Rata-rata relevansi (cosine)")
-        plt.title("Efek Top-K terhadap Rata-rata Relevansi")
-        plt.tight_layout()
+        ks = [r["top_k"] for r in rows]
+        vals = [r["rata2_relevansi"] for r in rows]
+        fig, ax = plt.subplots(figsize=(7, 4.2))
+        ax.plot(ks, vals, "o-", color=PALETTE["primary"], linewidth=1.8, markersize=6)
+        for x, v in zip(ks, vals):
+            ax.annotate(f"{v:.3f}", (x, v), textcoords="offset points",
+                        xytext=(0, 8), ha="center", fontsize=9)
+        ax.set_xlabel("Top-K")
+        ax.set_ylabel("Rata-rata relevansi (cosine)")
+        ax.set_xticks(ks)
+        # Sumbu MULAI 0 agar penurunan kecil (~0,01) tidak tampak dramatis.
+        ax.set_ylim(0, max(vals) * 1.25)
+        ax.set_title("Efek Top-K terhadap Rata-rata Relevansi")
+        clean_axes(ax)
+        fig.tight_layout()
         _savefig("eksperimen2_topk.png")
 
     return rows
@@ -252,21 +277,24 @@ def exp_sna_expansion(embedder: ChunkEmbedder, chunks: list[dict], text: str) ->
 def _savefig(filename: str) -> None:
     """Menyimpan figure matplotlib aktif ke folder output."""
     path = os.path.join(OUTPUT_DIR, filename)
-    plt.savefig(path, dpi=120)
+    plt.savefig(path)
     plt.close()
     print(f"  [grafik]    {path}")
 
 
 def _bar_chart(data: dict, title: str, filename: str) -> None:
-    """Membuat bar chart sederhana dari dict {label: nilai}."""
-    plt.figure(figsize=(6, 4))
-    bars = plt.bar(list(data.keys()), list(data.values()), color=["tab:gray", "tab:green"])
-    plt.ylabel("Rata-rata relevansi (cosine)")
-    plt.title(title)
-    for bar in bars:
-        plt.text(bar.get_x() + bar.get_width() / 2, bar.get_height(),
-                 f"{bar.get_height():.3f}", ha="center", va="bottom")
-    plt.tight_layout()
+    """Membuat bar chart dari dict {label: nilai} (sumbu MULAI 0)."""
+    values = list(data.values())
+    fig, ax = plt.subplots(figsize=(6, 4.2))
+    bars = ax.bar(list(data.keys()), values, width=0.55,
+                  color=[PALETTE["baseline"], PALETTE["primary"]])
+    ax.set_ylabel("Rata-rata relevansi (cosine)")
+    # Sumbu y mulai 0 agar tinggi bar sebanding nilainya (anti-misleading).
+    ax.set_ylim(0, max(values) * 1.2)
+    ax.set_title(title)
+    label_bars(ax, bars)
+    clean_axes(ax)
+    fig.tight_layout()
     _savefig(filename)
 
 

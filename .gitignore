@@ -55,3 +55,8 @@ desktop.ini
 
 # --- Dokumen uji (opsional: jangan upload PDF skripsi asli) ---
 *.pdf
+
+# --- Build artifact generator PPT (dependensi Node) ---
+_pptbuild/node_modules/
+_pptbuild/package.json
+_pptbuild/package-lock.json
