@@ -14,6 +14,7 @@
   metode penambangan teks.
 - **Topik #9:** *Question Answering system* dengan menerapkan **word embedding** dan
   **cosine similarity** serta **menggunakan SNA (Social Network Analysis)**.
+- **Topik #7:** *Text Summarization* dengan bantuan **Klusterisasi Teks** (K-Means).
 - **Bahasa pemrograman:** Python.
 - **Dataset uji:** dokumen skripsi Bahasa Indonesia (deteksi *shoplifting* pada video
   pengawasan berbasis estimasi postur tubuh & klasifikasi sekuens temporal).
@@ -30,15 +31,19 @@ yang mengubah sebuah dokumen PDF (skripsi) menjadi basis pengetahuan yang dapat:
 
 1. **Menjawab pertanyaan** pengguna berdasarkan isi dokumen (mode *Question Answering*),
 2. **Menguji pemahaman** pengguna layaknya dosen penguji sidang (mode *Sidang*), lengkap
-   dengan evaluasi jawaban dan **rapor penilaian** akhir.
+   dengan evaluasi jawaban dan **rapor penilaian** akhir,
+3. **Meringkas dokumen** secara ekstraktif berbasis **klusterisasi kalimat** (mode
+   *Ringkasan*, Topik #7) — mencakup seluruh sub-topik, minim redundansi.
 
-Tiga teknik penambangan teks inti yang diwajibkan terpenuhi:
+Teknik penambangan teks inti yang diterapkan:
 - **Word embedding** — `sentence-transformers` (paraphrase-multilingual-MiniLM-L12-v2).
-- **Cosine similarity** — untuk pencarian potongan relevan & evaluasi jawaban.
+- **Cosine similarity** — pencarian potongan relevan, evaluasi jawaban, pemilihan wakil klaster.
 - **SNA** — graf **ko-okurensi** kata kunci (node=keyword, edge=kemunculan bersama),
-  dipakai untuk peta konsep + *query expansion*.
+  untuk peta konsep + *query expansion*.
+- **Klusterisasi teks (K-Means)** — mengelompokkan kalimat per sub-topik untuk ringkasan
+  (Topik #7), dengan diagnostik *silhouette*.
 
-Antarmuka: **Streamlit**. LLM dapat dipilih: **Groq** (Llama 3.3 70B) atau
+Antarmuka: **Streamlit** (3 mode). LLM dapat dipilih: **Groq** (Llama 3.3 70B) atau
 **Google Gemini** (gemini-2.5-flash) via toggle `.env`.
 
 ---
@@ -65,14 +70,18 @@ Pertanyaan user → [query expansion via SNA] → [embed query]
 | `sna_builder.py` | `SNABuilder` — TF-IDF keyword, graf ko-okurensi, centrality, komunitas, query expansion |
 | `retriever.py` | `DocumentRetriever` — query expansion + cosine retrieval |
 | `penguji.py` | `PengujiSkripsi` — persona penguji, QA, generate sidang, evaluasi, rapor (LLM-as-judge) |
+| `cluster_summarizer.py` | **Topik #7** — filter kalimat, klusterisasi K-Means, pilih wakil, metrik (silhouette/compression/redundancy), `find_optimal_k` |
 | `llm.py` | pemilih provider (Groq/Gemini) + retry transient error |
 
 ### Skrip pengujian (root)
 | Skrip | Guna |
 |---|---|
 | `test_pipeline.py` | uji fungsional tiap modul (cetak ke terminal) |
-| `analisis_pengujian.py` | 4 eksperimen analisis metode → `hasil_analisis/*.csv/png` |
+| `analisis_pengujian.py` | 4 eksperimen analisis metode QA/SNA → `hasil_analisis/*.csv/png` |
+| `analisis_summarization.py` | **Topik #7** — sweep k, strategi wakil, dampak filter, ROUGE → `hasil_analisis/` |
 | `evaluasi_qa.py` | evaluasi akurasi QA dinamis (Hit@k, MRR, answer-match) → `hasil_analisis/` |
+| `generate_figures.py` | figur paper 300dpi → `figures/` |
+| `plot_style.py` | panduan visual bersama (anti-misleading) untuk seluruh grafik |
 
 ---
 
@@ -121,6 +130,20 @@ Pertanyaan user → [query expansion via SNA] → [embed query]
    - **LLM-as-judge**: rapor sidang akhir (4 kategori, bintang 0–5) dinilai LLM; skor
      akhir dihitung deterministik dari rata-rata bintang.
 
+9. **Klusterisasi Teks untuk Ringkasan (Topik #7)** — `cluster_summarizer.py`
+   - **Sentence splitter Bahasa Indonesia** (lindungi singkatan "dll.", gelar "Dr.",
+     desimal) + normalisasi Unicode NFKC.
+   - **Lapisan filter kalimat (deterministik)**: buang front matter, Daftar Isi/Gambar/
+     Tabel & heading, fragmen list/sitasi, entri daftar pustaka/nama penulis, teks
+     ter-spasi OCR, rumus/bullet, dan kalimat Inggris (langdetect, `seed=0`).
+   - **Embedding kalimat** (SBERT, kalimat mentah — TANPA stopword removal) +
+     **dedup near-duplicate** (cosine > 0,95).
+   - **K-Means** mengelompokkan kalimat → tiap klaster = satu sub-topik.
+   - **Pemilihan wakil**: kalimat terdekat ke centroid tiap klaster, diurutkan posisi asli.
+   - **Metrik**: silhouette (kualitas klaster), compression ratio, redundancy (cosine
+     antar-wakil; makin rendah makin baik). `find_optimal_k` menyapu silhouette untuk k*.
+   - (opsional) **refine_with_llm**: ringkasan ekstraktif dirangkai jadi paragraf abstraktif.
+
 ---
 
 ## 4. Dataset
@@ -150,9 +173,11 @@ Set uji dibuat **otomatis** (synthetic QA generation à la RAGAS): LLM membuat 1
 | Tanpa SNA | 0.60 | 0.90 | 0.90 | 0.762 |
 | Dengan SNA | 0.70 | 0.90 | 1.00 | 0.803 |
 
-→ Sistem menemukan potongan yang memuat jawaban di **top-3 ≈ 90%** kasus.
-→ *Answer match rate* (jawaban LLM memuat inti kunci): dijalankan ulang dengan Gemini
-  (saat memakai Groq sempat 0% karena rate-limit). **Isi angka final dari run terbaru.**
+→ Sistem menemukan potongan yang memuat jawaban di **top-3 ≈ 90%** kasus (MRR ≈ 0,8).
+  Metrik retrieval ini **deterministik & stabil** (tidak butuh LLM) → hasil utama untuk laporan.
+→ *Answer match rate* (jawaban LLM memuat inti kunci) bersifat opsional dan bergantung
+  kuota LLM; jalankan `python evaluasi_qa.py "dokumen.pdf"` saat kuota Gemini longgar
+  untuk mengisinya. Tidak wajib — metrik retrieval di atas sudah cukup sebagai hasil QA.
 
 ### 5.2 Eksperimen Analisis Metode (`analisis_pengujian.py`)
 
@@ -170,7 +195,20 @@ Set uji dibuat **otomatis** (synthetic QA generation à la RAGAS): LLM membuat 1
 
 **Eksperimen 3 — Contextual vs Naive chunking:** Naive **0.640** vs Contextual **0.403**.
 
-**Eksperimen 4 — Query expansion SNA:** Tanpa SNA **0.403** vs Dengan SNA **0.462**.
+**Eksperimen 4 — Query expansion SNA:** Tanpa SNA **0.403** vs Dengan SNA **0.462** (+14,6%).
+
+### 5.3 Eksperimen Ringkasan / Klusterisasi (`analisis_summarization.py`, Topik #7)
+Dokumen menghasilkan **433 kalimat isi** (dari 643 sebelum filter & dedup).
+
+- **Studi parameter k** (`metrik_sweep.csv`, `silhouette_vs_k.png`): silhouette tertinggi
+  pada **k\* = 15** (≈0,073), namun rentang silhouette kecil (0,06–0,07) → tidak ada k
+  dominan; saat k naik **redundancy turun** (0,52 → 0,31) dan **compression naik**.
+- **Strategi pemilihan wakil** (`strategi_representatif.csv`): **centroid-nearest
+  redundancy 0,309 < TF-IDF 0,339** → centroid menghasilkan ringkasan lebih tidak redundan.
+- **Dampak lapisan filter** (`perbandingan_filtering.csv/png`): sebelum 643 kalimat
+  (silhouette 0,061; redundancy 0,316) → **sesudah 433 kalimat (silhouette 0,073 ↑;
+  redundancy 0,309 ↓)** — bukti filter menaikkan kualitas klaster.
+- **ROUGE** (opsional, `--reference`): dilewati bila tanpa ringkasan acuan.
 
 ---
 
@@ -200,6 +238,15 @@ Set uji dibuat **otomatis** (synthetic QA generation à la RAGAS): LLM membuat 1
    "hairball" padat; tinggi → graf terfragmentasi. Nilai ~0.15 memberi graf ringkas
    namun bermakna (52 edge, 12 komunitas).
 
+6. **Klusterisasi menekan redundansi ringkasan (Topik #7).** Memilih wakil dari klaster
+   berbeda membuat kalimat ringkasan saling berjauhan → redundancy turun seiring k.
+   Strategi centroid-nearest mengungguli TF-IDF (redundancy 0,309 vs 0,339).
+
+7. **Lapisan filter menaikkan kualitas klaster (Topik #7).** Membuang front matter,
+   daftar isi, sitasi, dan kalimat non-prosa menaikkan silhouette (0,061→0,073) dan
+   menekan redundancy. **Silhouette rendah (~0,07) wajar** untuk klaster kalimat
+   berdimensi tinggi yang temanya tumpang-tindih — bukan indikasi kegagalan.
+
 ---
 
 ## 7. Keterbatasan (untuk Diskusi/Kesimpulan)
@@ -223,6 +270,10 @@ Set uji dibuat **otomatis** (synthetic QA generation à la RAGAS): LLM membuat 1
 | 5 | **Hybrid** cosine + LLM-judge | cosine objektif tapi dangkal; LLM menilai kedalaman |
 | 6 | **ChromaDB** persisten | embedding tidak dihitung ulang tiap sesi |
 | 7 | **Toggle provider** (Groq/Gemini) + retry | tahan rate-limit & error transient |
+| 8 | Ringkasan: **embed kalimat MENTAH** (tanpa stopword removal) | stopword removal menurunkan kualitas embedding SBERT |
+| 9 | Ringkasan: wakil = **centroid-nearest** | redundancy lebih rendah daripada TF-IDF (terbukti) |
+| 10 | Ringkasan: **lapisan filter + dedup** sebelum klaster | menaikkan silhouette, menekan noise & duplikat |
+| 11 | **Panjang ringkasan dikontrol pengguna**, terpisah dari k\* | k\* hanya diagnostik; user atur sesuai kebutuhan |
 
 ---
 
@@ -236,18 +287,23 @@ Set uji dibuat **otomatis** (synthetic QA generation à la RAGAS): LLM membuat 1
   text mining; rumusan: bagaimana QA + SNA bekerja pada teks Indonesia.
 - **Kajian Pustaka** — word embedding (Sentence-BERT/MiniLM), TF-IDF, cosine similarity,
   RAG, SNA/co-occurrence network & centrality, TextRank, query expansion, RAGAS
-  (evaluasi RAG). (Min. 15 referensi, 5 tahun terakhir.)
-- **Metode** — uraikan Bagian 2 & 3 dokumen ini (pipeline + teknik).
-- **Hasil dan Diskusi** — tabel & grafik Bagian 5 + analisis Bagian 6.
-- **Kesimpulan** — sistem berhasil; temuan utama (SNA ko-okurensi membantu, contextual
-  chunking tidak selalu lebih baik, hybrid evaluation); saran: korpus lebih besar,
-  re-ranking, evaluasi manusia.
+  (evaluasi RAG), **clustering-based extractive summarization (K-Means, silhouette)**.
+  (Min. 15 referensi, 5 tahun terakhir.)
+- **Metode** — uraikan Bagian 2 & 3 dokumen ini (pipeline + teknik QA/SNA + klusterisasi).
+- **Hasil dan Diskusi** — tabel & grafik Bagian 5 (QA/SNA **dan** ringkasan) + analisis Bagian 6.
+- **Kesimpulan** — sistem berhasil pada 2 topik; temuan utama (SNA ko-okurensi membantu,
+  contextual chunking tidak selalu lebih baik, hybrid evaluation, klusterisasi menekan
+  redundansi ringkasan); saran: korpus lebih besar, re-ranking, evaluasi manusia.
+
+> Catatan: bila laporan mengangkat **dua topik (#9 + #7)**, judul & abstrak harus menyebut
+> keduanya (QA berbasis SNA **dan** ringkasan berbasis klusterisasi).
 
 ### Kata kunci pencarian referensi
 sentence embedding, multilingual MiniLM, cosine similarity retrieval, retrieval-augmented
 generation, co-occurrence network text mining, keyword co-occurrence graph, degree/
 betweenness centrality, community detection modularity, query expansion, RAG evaluation
-RAGAS, Indonesian text mining, PySastrawi.
+RAGAS, clustering-based text summarization, K-Means sentence clustering, silhouette score,
+Indonesian text mining, PySastrawi.
 
 ---
 
@@ -256,8 +312,11 @@ RAGAS, Indonesian text mining, PySastrawi.
 ```powershell
 cd penguji-skripsi
 .\venv\Scripts\Activate.ps1
-python analisis_pengujian.py "PATH\dokumen.pdf"   # 4 eksperimen → hasil_analisis/
-python evaluasi_qa.py "PATH\dokumen.pdf" 10        # Hit@k, MRR, answer-match
-streamlit run app.py                               # demo aplikasi
+python analisis_pengujian.py "PATH\dokumen.pdf"     # 4 eksperimen QA/SNA → hasil_analisis/
+python analisis_summarization.py "PATH\dokumen.pdf" # eksperimen ringkasan (Topik #7)
+python evaluasi_qa.py "PATH\dokumen.pdf" 10          # Hit@k, MRR, answer-match
+python generate_figures.py                          # figur paper → figures/
+streamlit run app.py                                # demo aplikasi (3 mode)
 ```
 Konfigurasi LLM di `.env`: `LLM_PROVIDER=gemini|groq` + API key terkait.
+Gambar siap-laporan terkurasi ada di folder **`gambar_laporan/`** (8 gambar).
